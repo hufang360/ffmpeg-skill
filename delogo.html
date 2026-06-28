@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Delogo 坐标选取工具</title>
+    <style>
+        /* 紧凑视图基础样式 */
+        body {
+            font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+            background-color: #e9ecef;
+            color: #333;
+            padding: 10px;
+            margin: 0;
+            display: flex;
+            justify-content: center;
+        }
+        .container {
+            width: 100%;
+            max-width: 1200px;
+            background: #fff;
+            padding: 15px;
+            border-radius: 6px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+        }
+        
+        /* 紧凑的头部栏 */
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+        .header h2 {
+            margin: 0;
+            font-size: 18px;
+        }
+        .upload-btn {
+            background-color: #0d6efd;
+            color: white;
+            padding: 6px 12px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            transition: background 0.2s;
+        }
+        .upload-btn:hover { background-color: #0b5ed7; }
+        input[type="file"] { display: none; }
+        
+        /* 紧凑的数据面板 - 三行布局 */
+        .result-panel {
+            background: #f8f9fa;
+            padding: 10px;
+            border-radius: 4px;
+            border: 1px solid #dee2e6;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            font-size: 14px;
+        }
+        .result-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .result-item {
+            font-family: monospace;
+            background: #e9ecef;
+            padding: 3px 8px;
+            border-radius: 3px;
+            font-weight: 600;
+        }
+        .ffmpeg-wrapper {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .ffmpeg-cmd {
+            color: #d63384;
+            cursor: pointer;
+            user-select: all;
+            background: #fff;
+            border: 1px dashed #adb5bd;
+        }
+        .ffmpeg-cmd:hover { border-color: #d63384; background: #fff5f8; }
+        .copy-btn {
+            background: #6c757d;
+            color: white;
+            border: none;
+            padding: 4px 8px;
+            border-radius: 3px;
+            cursor: pointer;
+            font-size: 12px;
+            transition: background 0.2s;
+        }
+        .copy-btn:hover { background: #5a6268; }
+        .multi-label {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            cursor: pointer;
+        }
+        
+        /* 拖拽画布区域 */
+        .canvas-container {
+            width: calc(100% + 30px);
+            max-height: calc(100vh - 120px);
+            overflow: auto;
+            border: none;
+            margin: 8px -15px -15px -15px;
+            padding: 0;
+            position: relative;
+            background: #222;
+            cursor: crosshair;
+            border-radius: 0 0 6px 6px;
+        }
+        
+        canvas {
+            display: block;
+            max-width: 100%;
+            height: auto;
+            margin: 0 auto;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="header">
+        <h2>🎞️ 视频去台标 (Delogo) 坐标选取工具</h2>
+        <label>
+            <input type="file" id="imageLoader" accept="image/*"/>
+            <div class="upload-btn">上传图片</div>
+        </label>
+    </div>
+
+    <div class="result-panel">
+        <!-- 第一行：图像大小 -->
+        <div class="result-row">
+            图像大小: <span id="img-res" class="result-item">1280 x 720</span>
+        </div>
+        <!-- 第二行：参数提取 + 复制按钮 -->
+        <div class="result-row ffmpeg-wrapper">
+            参数提取:
+            <span id="ffmpeg-out" class="result-item ffmpeg-cmd">delogo=x=0:y=0:w=0:h=0</span>
+            <button class="copy-btn" onclick="copyCmd()" title="复制参数">📋</button>
+        </div>
+        <!-- 第三行：多个区域 -->
+        <div class="result-row">
+            <label class="multi-label">
+                <input type="checkbox" id="multiArea" onchange="toggleMultiMode()" />
+                多个区域
+            </label>
+        </div>
+    </div>
+
+    <!-- 画布区域，支持拖拽 -->
+    <div class="canvas-container" id="canvasContainer">
+        <canvas id="imageCanvas"></canvas>
+    </div>
+</div>
+
+<script>
+    const imageLoader = document.getElementById('imageLoader');
+    const canvas = document.getElementById('imageCanvas');
+    const ctx = canvas.getContext('2d');
+    const container = document.getElementById('canvasContainer');
+    
+    // DOM 元素
+    const elRes = document.getElementById('img-res');
+    const elFfmpeg = document.getElementById('ffmpeg-out');
+
+    let currentImage = null;
+    let isDrawing = false;
+    let startX = 0, startY = 0;
+    let multiMode = false;
+    let areas = []; // 存储多个区域 [{x, y, w, h}]
+    let currentArea = null; // 当前正在绘制的区域
+
+    // === 初始化默认状态 (16:9 画布 & 右上角演示) ===
+    function initDefaultCanvas() {
+        canvas.width = 1280;
+        canvas.height = 720;
+        elRes.textContent = `${canvas.width} x ${canvas.height}`;
+
+        // 演示区域
+        const demoX = 1050, demoY = 40, demoW = 180, demoH = 80;
+        areas = [{x: demoX, y: demoY, w: demoW, h: demoH}];
+
+        redrawImage();
+        updateDisplay(demoX, demoY, demoW, demoH);
+    }
+
+    // === 核心绘制函数 ===
+    function redrawImage() {
+        if (currentImage) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(currentImage, 0, 0);
+        } else {
+            // 默认状态（无图片时）绘制 16:9 占位背景
+            ctx.fillStyle = '#2c3e50';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            ctx.fillStyle = '#ecf0f1';
+            ctx.font = '32px -apple-system, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('将视频截图拖拽至此区域', canvas.width / 2, canvas.height / 2 - 20);
+
+            ctx.font = '20px -apple-system, sans-serif';
+            ctx.fillStyle = '#95a5a6';
+            ctx.fillText('当前为 16:9 演示画布，请直接在上方拖拽鼠标框选', canvas.width / 2, canvas.height / 2 + 30);
+        }
+
+        // 绘制所有已保存的区域
+        areas.forEach((area, i) => drawSelection(area, i));
+
+        // 绘制当前正在框选的区域
+        if (currentArea) {
+            drawSelection(currentArea, areas.length);
+        }
+    }
+
+    // 绘制蓝色虚线选区
+    function drawSelection(area, index) {
+        const {x, y, w, h} = area;
+        const scaleX = canvas.width / canvas.getBoundingClientRect().width;
+        const lineWidth = 2 * scaleX;
+
+        // 半透明填充
+        ctx.fillStyle = 'rgba(13, 110, 253, 0.15)';
+        ctx.fillRect(x, y, w, h);
+
+        // 蓝色虚线框
+        ctx.strokeStyle = '#0d6efd';
+        ctx.lineWidth = lineWidth;
+        ctx.setLineDash([6 * scaleX, 3 * scaleX]);
+        ctx.strokeRect(x, y, w, h);
+        ctx.setLineDash([]);
+
+        // 多个区域模式下显示编号
+        if (multiMode) {
+            ctx.fillStyle = '#fff';
+            ctx.font = `bold ${14 * scaleX}px sans-serif`;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            ctx.fillText(`#${index + 1}`, x + 4, y + 4);
+        }
+    }
+
+    // === 处理图片文件读取 (按钮上传/拖拽通用) ===
+    function processFile(file) {
+        if (!file || !file.type.startsWith('image/')) return;
+        const reader = new FileReader();
+        reader.onload = function(event) {
+            const img = new Image();
+            img.onload = function() {
+                canvas.width = img.width;
+                canvas.height = img.height;
+                currentImage = img;
+                elRes.textContent = `${img.width} x ${img.height}`;
+
+                areas = [];
+                currentArea = null;
+                redrawImage();
+                updateDisplay(0, 0, 0, 0);
+            }
+            img.src = event.target.result;
+        }
+        reader.readAsDataURL(file);
+    }
+
+    // 监听按钮上传
+    imageLoader.addEventListener('change', (e) => processFile(e.target.files[0]));
+
+    // 切换多区域模式
+    function toggleMultiMode() {
+        multiMode = document.getElementById('multiArea').checked;
+        if (!multiMode) {
+            // 关闭多区域模式时，只保留最后一个区域
+            if (areas.length > 1) {
+                areas = [areas[areas.length - 1]];
+            }
+        }
+        redrawImage();
+        updateDisplayFromAreas();
+    }
+
+    // === 拖拽上传支持 ===
+    // 阻止浏览器默认打开图片的行为
+    window.addEventListener("dragover", e => e.preventDefault());
+    window.addEventListener("drop", e => e.preventDefault());
+
+    container.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        container.classList.add('drag-over');
+    });
+
+    container.addEventListener('dragleave', (e) => {
+        e.preventDefault();
+        container.classList.remove('drag-over');
+    });
+
+    container.addEventListener('drop', (e) => {
+        e.preventDefault();
+        container.classList.remove('drag-over');
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            processFile(e.dataTransfer.files[0]);
+        }
+    });
+
+    // === 鼠标框选交互逻辑 ===
+    function getRealPos(evt) {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        return {
+            x: (evt.clientX - rect.left) * scaleX,
+            y: (evt.clientY - rect.top) * scaleY
+        };
+    }
+
+    canvas.addEventListener('mousedown', function(e) {
+        isDrawing = true;
+        const pos = getRealPos(e);
+        startX = pos.x;
+        startY = pos.y;
+    });
+
+    canvas.addEventListener('mousemove', function(e) {
+        if (!isDrawing) return;
+
+        const pos = getRealPos(e);
+        const x = Math.round(Math.min(startX, pos.x));
+        const y = Math.round(Math.min(startY, pos.y));
+        const w = Math.round(Math.abs(pos.x - startX));
+        const h = Math.round(Math.abs(pos.y - startY));
+
+        currentArea = {x, y, w, h};
+
+        // 单区域模式：框选时立即清除之前的区域
+        if (!multiMode) {
+            areas = [];
+        }
+
+        redrawImage();
+        updateDisplay(x, y, w, h);
+    });
+
+    window.addEventListener('mouseup', function() {
+        if (!isDrawing) return;
+        isDrawing = false;
+
+        if (currentArea && currentArea.w > 0 && currentArea.h > 0) {
+            if (multiMode) {
+                areas.push({...currentArea});
+            } else {
+                areas = [{...currentArea}];
+            }
+            currentArea = null;
+            updateDisplayFromAreas();
+        }
+    });
+
+    // 更新面板数据
+    function updateDisplay(x, y, w, h) {
+        const maxW = currentImage ? currentImage.width : canvas.width;
+        const maxH = currentImage ? currentImage.height : canvas.height;
+        x = Math.max(0, Math.min(x, maxW));
+        y = Math.max(0, Math.min(y, maxH));
+        if (x + w > maxW) w = maxW - x;
+        if (y + h > maxH) h = maxH - y;
+
+        if (multiMode) {
+            const cmds = areas.map(a => `delogo=x=${a.x}:y=${a.y}:w=${a.w}:h=${a.h}`);
+            elFfmpeg.textContent = cmds.join(' | ') || 'delogo=x=0:y=0:w=0:h=0';
+        } else {
+            elFfmpeg.textContent = `delogo=x=${x}:y=${y}:w=${w}:h=${h}`;
+        }
+    }
+
+    // 从已有区域列表更新显示
+    function updateDisplayFromAreas() {
+        if (areas.length > 0) {
+            const last = areas[areas.length - 1];
+            updateDisplay(last.x, last.y, last.w, last.h);
+        } else {
+            updateDisplay(0, 0, 0, 0);
+        }
+    }
+
+    // 复制 FFmpeg 参数
+    function copyCmd() {
+        const text = elFfmpeg.textContent;
+        navigator.clipboard.writeText(text).then(() => {
+            const btn = document.querySelector('.copy-btn');
+            btn.textContent = '✓';
+            setTimeout(() => { btn.textContent = '📋'; }, 1000);
+        });
+    }
+
+    // 页面加载完成执行初始化
+    window.onload = initDefaultCanvas;
+</script>
+
+</body>
+</html>
